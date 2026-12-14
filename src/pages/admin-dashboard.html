@@ -580,33 +580,15 @@
                             <div class="transfer-panel-header">
                                 <div>
                                     <h3>Historial</h3>
-                                    <p>Folio, tiendas, productos, usuario y estado de cada transferencia.</p>
+                                    <p>Ultimos 7 dias, agrupados por dia. Toca una transferencia para ver lo que se movio.</p>
                                 </div>
                             </div>
                             <div class="table-controls">
                                 <input type="text" class="form-control" id="transferHistorySearch"
                                     placeholder="Buscar por folio, tienda, producto o usuario...">
                             </div>
-                            <div class="transfer-history-table">
-                                <table class="table">
-                                    <thead>
-                                        <tr>
-                                            <th>Fecha</th>
-                                            <th>Folio</th>
-                                            <th>Origen</th>
-                                            <th>Destino</th>
-                                            <th>Productos</th>
-                                            <th>Usuario</th>
-                                            <th>Estado</th>
-                                            <th>Acciones</th>
-                                        </tr>
-                                    </thead>
-                                    <tbody id="inventoryTransferHistoryBody">
-                                        <tr>
-                                            <td colspan="8" class="text-center text-muted">Cargando historial...</td>
-                                        </tr>
-                                    </tbody>
-                                </table>
+                            <div class="transfer-history-table" id="inventoryTransferHistoryList">
+                                <div class="transfer-history-empty">Cargando historial...</div>
                             </div>
                         </section>
                     </div>

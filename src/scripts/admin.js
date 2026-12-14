@@ -3915,6 +3915,8 @@ document.addEventListener('DOMContentLoaded', async () => {
   let transferSelectedProduct = null;
   let transferDraftItems = [];
   let transferHistoryRows = [];
+  const TRANSFER_HISTORY_DAYS = 7; // dias de transferencias visibles en el historial
+  const transferDayExpandedOverrides = new Map(); // dayKey -> abierto/cerrado elegido por el usuario
 
   async function loadInventoryTransfers() {
     setupInventoryTransferEvents();
@@ -4335,26 +4337,46 @@ document.addEventListener('DOMContentLoaded', async () => {
     };
   }
 
+  function getTransferHistoryStartIso() {
+    const todayKey = toLocalDateInputValue(new Date());
+    const startKey = shiftLocalDateInputValue(todayKey, -(TRANSFER_HISTORY_DAYS - 1));
+    const [year, month, day] = startKey.split('-').map(Number);
+    return getUtcDateForAppTimeZone(year, month, day, 0, 0, 0, 0).toISOString();
+  }
+
   async function loadInventoryTransferHistory() {
-    const tbody = document.getElementById('inventoryTransferHistoryBody');
-    if (tbody) {
-      tbody.innerHTML = '<tr><td colspan="8" class="text-center text-muted">Cargando historial...</td></tr>';
+    const list = document.getElementById('inventoryTransferHistoryList');
+    if (list && transferHistoryRows.length === 0) {
+      list.innerHTML = '<div class="transfer-history-empty">Cargando historial...</div>';
     }
 
     try {
-      const { data, error } = await supabaseClient
-        .from('inventory_logs')
-        .select('id, store_id, product_id, quantity, type, description, created_at, product:products(name, barcode), employee:employees(full_name), store:stores(name)')
-        .eq('type', 'transferencia')
-        .order('created_at', { ascending: false })
-        .limit(400);
+      // Se pagina de 1000 en 1000 para no perder movimientos por el limite de Supabase:
+      // cada producto transferido genera 2 registros (salida y entrada).
+      const startIso = getTransferHistoryStartIso();
+      const pageSize = 1000;
+      const maxRows = 20000;
+      const logs = [];
+      for (let from = 0; from < maxRows; from += pageSize) {
+        const { data, error } = await supabaseClient
+          .from('inventory_logs')
+          .select('id, store_id, product_id, quantity, type, description, created_at, product:products(name, barcode), employee:employees(full_name), store:stores(name)')
+          .eq('type', 'transferencia')
+          .gte('created_at', startIso)
+          .order('created_at', { ascending: false })
+          .order('id', { ascending: true })
+          .range(from, from + pageSize - 1);
 
-      if (error) throw error;
-      transferHistoryRows = groupInventoryTransferLogs(data || []);
+        if (error) throw error;
+        logs.push(...(data || []));
+        if (!data || data.length < pageSize) break;
+      }
+
+      transferHistoryRows = groupInventoryTransferLogs(logs);
       renderInventoryTransferHistory();
     } catch (error) {
       console.error('Error loading transfer history:', error);
-      if (tbody) tbody.innerHTML = '<tr><td colspan="8" class="text-center text-danger">Error al cargar historial.</td></tr>';
+      if (list) list.innerHTML = '<div class="transfer-history-empty text-danger">Error al cargar historial.</div>';
     }
   }
 
@@ -4424,9 +4446,25 @@ document.addEventListener('DOMContentLoaded', async () => {
     return null;
   }
 
+  window.toggleTransferDay = function (dayKey) {
+    const list = document.getElementById('inventoryTransferHistoryList');
+    const dayEl = list?.querySelector(`[data-day="${dayKey}"]`);
+    const isOpen = dayEl ? dayEl.classList.contains('is-open') : false;
+    transferDayExpandedOverrides.set(dayKey, !isOpen);
+    renderInventoryTransferHistory();
+  };
+
+  function getTransferDayLabel(date, todayKey, yesterdayKey) {
+    const dayKey = toLocalDateInputValue(date);
+    if (dayKey === todayKey) return 'Hoy';
+    if (dayKey === yesterdayKey) return 'Ayer';
+    const label = formatAppDateTime(date, { weekday: 'long', day: 'numeric', month: 'long' });
+    return label.charAt(0).toUpperCase() + label.slice(1);
+  }
+
   function renderInventoryTransferHistory() {
-    const tbody = document.getElementById('inventoryTransferHistoryBody');
-    if (!tbody) return;
+    const list = document.getElementById('inventoryTransferHistoryList');
+    if (!list) return;
 
     const term = document.getElementById('transferHistorySearch')?.value.toLowerCase().trim() || '';
     let rows = transferHistoryRows;
@@ -4442,30 +4480,76 @@ document.addEventListener('DOMContentLoaded', async () => {
     }
 
     if (rows.length === 0) {
-      tbody.innerHTML = '<tr><td colspan="8" class="text-center text-muted">No hay transferencias registradas.</td></tr>';
+      list.innerHTML = `<div class="transfer-history-empty">${term
+        ? 'Ninguna transferencia coincide con la busqueda.'
+        : `No hay transferencias en los ultimos ${TRANSFER_HISTORY_DAYS} dias.`}</div>`;
       return;
     }
 
-    tbody.innerHTML = rows.slice(0, 120).map(row => {
-      const date = new Date(row.created_at).toLocaleString('es-MX', { day: '2-digit', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' });
-      const productLabel = row.items.length <= 1
-        ? escapeHtml(row.items[0]?.name || 'Sin detalle')
-        : `${row.items.length} productos`;
+    const todayKey = toLocalDateInputValue(new Date());
+    const yesterdayKey = shiftLocalDateInputValue(todayKey, -1);
+    const days = [];
+    rows.forEach(row => {
+      const key = toLocalDateInputValue(new Date(row.created_at));
+      let day = days[days.length - 1];
+      if (!day || day.key !== key) {
+        day = { key, label: getTransferDayLabel(new Date(row.created_at), todayKey, yesterdayKey), rows: [], pieces: 0 };
+        days.push(day);
+      }
+      day.rows.push(row);
+      day.pieces += row.items.reduce((sum, item) => sum + Number(item.quantity || 0), 0);
+    });
+
+    // Por defecto se abre el dia mas reciente; al buscar se abren todos los que coinciden.
+    const defaultOpenKey = days[0]?.key;
+    list.innerHTML = days.map(day => {
+      const isOpen = term
+        ? true
+        : (transferDayExpandedOverrides.has(day.key) ? transferDayExpandedOverrides.get(day.key) : day.key === defaultOpenKey);
       return `
-        <tr>
-          <td>${date}</td>
-          <td><code>${escapeHtml(row.id)}</code></td>
-          <td>${escapeHtml(row.sourceName || 'Origen')}</td>
-          <td>${escapeHtml(row.destName || 'Destino')}</td>
-          <td>${productLabel}</td>
-          <td>${escapeHtml(row.employeeName || 'Sistema')}</td>
-          <td><span class="transfer-status">${escapeHtml(row.status)}</span></td>
-          <td>
-            <button class="btn btn-sm btn-secondary" type="button" onclick="viewInventoryTransfer('${row.id}')">Ver</button>
-          </td>
-        </tr>
-      `;
+      <div class="ticket-day transfer-day${isOpen ? ' is-open' : ''}" data-day="${day.key}">
+        <button type="button" class="ticket-day-header" aria-expanded="${isOpen}" onclick="toggleTransferDay('${day.key}')"
+                title="${isOpen ? 'Contraer' : 'Ver'} transferencias de este dia">
+          <span class="ticket-day-label">
+            <svg class="ticket-day-chevron" viewBox="0 0 20 20" width="16" height="16" aria-hidden="true"><path d="M7 5l6 5-6 5" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg>
+            ${escapeHtml(day.label)}
+          </span>
+          <span class="ticket-day-summary">${day.rows.length} transferencia(s) · ${day.pieces} pza(s)</span>
+        </button>
+        ${!isOpen ? '' : day.rows.map(row => renderTransferHistoryCard(row)).join('')}
+      </div>`;
     }).join('');
+  }
+
+  function renderTransferHistoryCard(row) {
+    const timeText = formatAppDateTime(row.created_at, { hour: '2-digit', minute: '2-digit' });
+    const pieces = row.items.reduce((sum, item) => sum + Number(item.quantity || 0), 0);
+    const preview = row.items.slice(0, 3).map(item =>
+      `<span class="transfer-item-chip">${escapeHtml(item.name)} <strong>×${item.quantity}</strong></span>`
+    ).join('');
+    const extra = row.items.length > 3 ? `<span class="transfer-item-more">+${row.items.length - 3} mas</span>` : '';
+    const safeId = escapeHtml(row.id);
+    return `
+      <div class="transfer-card" onclick="viewInventoryTransfer('${safeId}')" title="Ver detalle de la transferencia">
+        <div class="transfer-card-time">${escapeHtml(timeText)}</div>
+        <div class="transfer-card-body">
+          <div class="transfer-card-title">
+            <code>${safeId}</code>
+            <span class="transfer-status">${escapeHtml(row.status)}</span>
+          </div>
+          <div class="transfer-card-route">
+            <span>${escapeHtml(row.sourceName || 'Origen')}</span>
+            <span class="transfer-card-arrow" aria-hidden="true">→</span>
+            <span>${escapeHtml(row.destName || 'Destino')}</span>
+          </div>
+          <div class="transfer-card-items">${preview || '<span class="text-muted">Sin detalle</span>'}${extra}</div>
+          <div class="transfer-card-meta">${row.items.length} producto(s) · ${pieces} pza(s) · ${escapeHtml(row.employeeName || 'Sistema')}</div>
+        </div>
+        <div class="transfer-card-actions">
+          <button class="btn btn-sm btn-secondary" type="button" onclick="event.stopPropagation(); viewInventoryTransfer('${safeId}')">Ver</button>
+          <button class="btn btn-sm btn-primary" type="button" onclick="event.stopPropagation(); printInventoryTransferFromHistory('${safeId}')">Ticket</button>
+        </div>
+      </div>`;
   }
 
   function renderOverviewTransferSummary(logs) {

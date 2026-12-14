@@ -556,6 +556,133 @@ html.dark-mode .ticket-num {
     overflow-y: auto;
     flex: 1;
     min-height: 0;
+    --content-pad-top: 0px;
+}
+
+.transfer-history-empty {
+    text-align: center;
+    padding: 2rem 1rem;
+    color: var(--text-secondary);
+    font-size: 0.9rem;
+}
+
+.transfer-day .ticket-day-header {
+    top: 0;
+}
+
+.transfer-card {
+    display: grid;
+    grid-template-columns: 76px minmax(0, 1fr) auto;
+    gap: 12px;
+    align-items: start;
+    padding: 12px 10px;
+    border-bottom: 1px solid var(--border-light);
+    cursor: pointer;
+    transition: background var(--transition-fast);
+}
+
+.transfer-card:hover {
+    background: var(--bg-hover);
+}
+
+.transfer-card:last-child {
+    border-bottom: none;
+}
+
+.transfer-card-time {
+    font-weight: 800;
+    font-size: 0.85rem;
+    color: var(--primary);
+    padding-top: 2px;
+    white-space: nowrap;
+}
+
+html.dark-mode .transfer-card-time {
+    color: var(--accent-light);
+}
+
+.transfer-card-body {
+    min-width: 0;
+    display: grid;
+    gap: 5px;
+}
+
+.transfer-card-title {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+}
+
+.transfer-card-title code {
+    font-size: 0.82rem;
+    font-weight: 700;
+}
+
+.transfer-card-route {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px;
+    font-weight: 700;
+    font-size: 0.92rem;
+    color: var(--text-primary);
+}
+
+.transfer-card-arrow {
+    color: var(--accent);
+    font-weight: 800;
+}
+
+.transfer-card-items {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 5px;
+}
+
+.transfer-item-chip,
+.transfer-item-more {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    max-width: 100%;
+    padding: 2px 8px;
+    border-radius: 999px;
+    background: var(--bg-hover);
+    border: 1px solid var(--border-light);
+    font-size: 0.76rem;
+    color: var(--text-secondary);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.transfer-item-chip strong {
+    color: var(--text-primary);
+}
+
+.transfer-item-more {
+    font-weight: 700;
+}
+
+.transfer-card-meta {
+    font-size: 0.8rem;
+    color: var(--text-muted);
+}
+
+.transfer-card-actions {
+    display: flex;
+    gap: 6px;
+    align-items: center;
+}
+
+@media (max-width: 640px) {
+    .transfer-card {
+        grid-template-columns: 70px minmax(0, 1fr);
+    }
+    .transfer-card-actions {
+        grid-column: 2;
+    }
 }
 
 .transfer-actions {
