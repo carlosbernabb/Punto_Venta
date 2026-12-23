@@ -11052,6 +11052,20 @@ document.addEventListener('DOMContentLoaded', () => {
     modal.classList.add('active');
   };
 
+  // Busqueda por folio para devoluciones: solo en la tienda actual y solo
+  // hoy y los RETURN_FOLIO_SEARCH_DAYS dias anteriores, para que la consulta
+  // sea ligera. Solo se piden los ids; no se guarda nada en cache.
+  const RETURN_FOLIO_SEARCH_DAYS = 3;
+  const RETURN_FOLIO_PAGE_SIZE = 1000;
+  const RETURN_FOLIO_MAX_MATCHES = 20;
+
+  function getReturnFolioSearchStartIso() {
+    const todayKey = toLocalDateInputValue(new Date());
+    const startKey = shiftLocalDateInputValue(todayKey, -RETURN_FOLIO_SEARCH_DAYS);
+    const [year, month, day] = startKey.split('-').map(Number);
+    return getUtcDateForAppTimeZone(year, month, day, 0, 0, 0, 0).toISOString();
+  }
+
   window.searchSaleForReturn = async function () {
     const query = document.getElementById('returnSearchInput')?.value.trim();
     const resultsEl = document.getElementById('returnSearchResults');
@@ -11081,19 +11095,46 @@ document.addEventListener('DOMContentLoaded', () => {
         if (custSales) sales.push(...custSales);
       }
 
-      // Search by partial folio (last 8 chars of UUID without dashes)
-      const { data: allSales } = await supabaseClient
-        .from('sales')
-        .select('id, store_id, sale_date, total, sale_type, payment_method, cash_amount, card_amount, transfer_amount, mixed_method, customer_id, customers(name), store:stores(name)')
-        .gt('total', 0)
-        .order('sale_date', { ascending: false })
-        .limit(200);
+      // Search by partial folio (last 8 chars of UUID without dashes).
+      // Antes se revisaban las ultimas 200 ventas de todas las tiendas (como
+      // un dia de ventas), asi que un ticket de hace 2 o 3 dias ya no salia.
+      // Ahora se buscan las ventas de esta tienda de hoy y los 3 dias anteriores.
+      const folioQuery = query.replace(/[\s-]/g, '').toUpperCase();
+      const returnStore = getTicketHistoryStore();
+      if (/^[0-9A-F]{1,8}$/.test(folioQuery) && returnStore?.id) {
+        const folioMatchIds = [];
+        const searchStartIso = getReturnFolioSearchStartIso();
+        let from = 0;
+        while (folioMatchIds.length < RETURN_FOLIO_MAX_MATCHES) {
+          const { data: page, error: pageError } = await supabaseClient
+            .from('sales')
+            .select('id')
+            .eq('store_id', returnStore.id)
+            .gt('total', 0)
+            .gte('sale_date', searchStartIso)
+            .order('sale_date', { ascending: false })
+            .order('id', { ascending: false })
+            .range(from, from + RETURN_FOLIO_PAGE_SIZE - 1);
+          if (pageError) throw pageError;
+          (page || []).forEach(row => {
+            if (folioMatchIds.length < RETURN_FOLIO_MAX_MATCHES &&
+                row.id.replace(/-/g, '').slice(-8).toUpperCase().includes(folioQuery)) {
+              folioMatchIds.push(row.id);
+            }
+          });
+          if (!page || page.length === 0) break;
+          from += page.length;
+        }
 
-      if (allSales) {
-        const folioMatches = allSales.filter(s =>
-          s.id.replace(/-/g, '').slice(-8).toUpperCase().includes(query.toUpperCase())
-        );
-        sales.push(...folioMatches);
+        if (folioMatchIds.length > 0) {
+          const { data: folioSales, error: folioError } = await supabaseClient
+            .from('sales')
+            .select('id, store_id, sale_date, total, sale_type, payment_method, cash_amount, card_amount, transfer_amount, mixed_method, customer_id, customers(name), store:stores(name)')
+            .in('id', folioMatchIds)
+            .order('sale_date', { ascending: false });
+          if (folioError) throw folioError;
+          if (folioSales) sales.push(...folioSales);
+        }
       }
 
       // Deduplicate by id
