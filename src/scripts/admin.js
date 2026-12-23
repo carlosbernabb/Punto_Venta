@@ -11052,18 +11052,72 @@ document.addEventListener('DOMContentLoaded', () => {
     modal.classList.add('active');
   };
 
-  // Busqueda por folio para devoluciones: solo en la tienda actual y solo
-  // hoy y los RETURN_FOLIO_SEARCH_DAYS dias anteriores, para que la consulta
-  // sea ligera. Solo se piden los ids; no se guarda nada en cache.
-  const RETURN_FOLIO_SEARCH_DAYS = 3;
-  const RETURN_FOLIO_PAGE_SIZE = 1000;
+  // Busqueda por folio para devoluciones. La hace la base de datos con la
+  // funcion buscar_ventas_por_folio: sin limite de fecha y en todas las
+  // tiendas, porque la devolucion siempre se aplica a la tienda de la venta
+  // (ver processReturn) y los empleados se mueven entre tiendas.
+  // Antes se recorrian aqui las ventas de la tienda abierta de los ultimos
+  // dias, asi que un ticket mas viejo o de otra tienda nunca aparecia.
   const RETURN_FOLIO_MAX_MATCHES = 20;
 
-  function getReturnFolioSearchStartIso() {
+  // Respaldo por si una tienda todavia no tiene la funcion en la base:
+  // se recorren los ids de la tienda abierta de los ultimos dias.
+  const RETURN_FOLIO_FALLBACK_DAYS = 30;
+  const RETURN_FOLIO_PAGE_SIZE = 1000;
+
+  function getReturnFolioFallbackStartIso() {
     const todayKey = toLocalDateInputValue(new Date());
-    const startKey = shiftLocalDateInputValue(todayKey, -RETURN_FOLIO_SEARCH_DAYS);
+    const startKey = shiftLocalDateInputValue(todayKey, -RETURN_FOLIO_FALLBACK_DAYS);
     const [year, month, day] = startKey.split('-').map(Number);
     return getUtcDateForAppTimeZone(year, month, day, 0, 0, 0, 0).toISOString();
+  }
+
+  async function findSaleIdsByFolioFallback(folioQuery) {
+    const store = getTicketHistoryStore();
+    if (!store?.id) return [];
+
+    const matches = [];
+    const startIso = getReturnFolioFallbackStartIso();
+    let from = 0;
+
+    while (matches.length < RETURN_FOLIO_MAX_MATCHES) {
+      const { data: page, error } = await supabaseClient
+        .from('sales')
+        .select('id')
+        .eq('store_id', store.id)
+        .gt('total', 0)
+        .gte('sale_date', startIso)
+        .order('sale_date', { ascending: false })
+        .order('id', { ascending: false })
+        .range(from, from + RETURN_FOLIO_PAGE_SIZE - 1);
+
+      if (error) throw error;
+      if (!page || page.length === 0) break;
+
+      page.forEach(row => {
+        if (matches.length < RETURN_FOLIO_MAX_MATCHES &&
+            row.id.replace(/-/g, '').slice(-8).toUpperCase().includes(folioQuery)) {
+          matches.push(row.id);
+        }
+      });
+
+      if (page.length < RETURN_FOLIO_PAGE_SIZE) break;
+      from += page.length;
+    }
+
+    return matches;
+  }
+
+  async function findSaleIdsByFolio(folioQuery) {
+    const { data, error } = await supabaseClient
+      .rpc('buscar_ventas_por_folio', { p_folio: folioQuery, p_limite: RETURN_FOLIO_MAX_MATCHES });
+
+    if (error) {
+      console.warn('Busqueda de folio en el servidor no disponible, usando respaldo local:', error.message);
+      return findSaleIdsByFolioFallback(folioQuery);
+    }
+
+    return (data || []).map(row => row.venta_id).filter(Boolean);
   }
 
   window.searchSaleForReturn = async function () {
@@ -11096,35 +11150,11 @@ document.addEventListener('DOMContentLoaded', () => {
       }
 
       // Search by partial folio (last 8 chars of UUID without dashes).
-      // Antes se revisaban las ultimas 200 ventas de todas las tiendas (como
-      // un dia de ventas), asi que un ticket de hace 2 o 3 dias ya no salia.
-      // Ahora se buscan las ventas de esta tienda de hoy y los 3 dias anteriores.
+      // La busqueda la resuelve la base de datos, sin limite de fecha ni de
+      // tienda: un ticket de hace semanas o de otra tienda tiene que aparecer.
       const folioQuery = query.replace(/[\s-]/g, '').toUpperCase();
-      const returnStore = getTicketHistoryStore();
-      if (/^[0-9A-F]{1,8}$/.test(folioQuery) && returnStore?.id) {
-        const folioMatchIds = [];
-        const searchStartIso = getReturnFolioSearchStartIso();
-        let from = 0;
-        while (folioMatchIds.length < RETURN_FOLIO_MAX_MATCHES) {
-          const { data: page, error: pageError } = await supabaseClient
-            .from('sales')
-            .select('id')
-            .eq('store_id', returnStore.id)
-            .gt('total', 0)
-            .gte('sale_date', searchStartIso)
-            .order('sale_date', { ascending: false })
-            .order('id', { ascending: false })
-            .range(from, from + RETURN_FOLIO_PAGE_SIZE - 1);
-          if (pageError) throw pageError;
-          (page || []).forEach(row => {
-            if (folioMatchIds.length < RETURN_FOLIO_MAX_MATCHES &&
-                row.id.replace(/-/g, '').slice(-8).toUpperCase().includes(folioQuery)) {
-              folioMatchIds.push(row.id);
-            }
-          });
-          if (!page || page.length === 0) break;
-          from += page.length;
-        }
+      if (/^[0-9A-F]{1,8}$/.test(folioQuery)) {
+        const folioMatchIds = await findSaleIdsByFolio(folioQuery);
 
         if (folioMatchIds.length > 0) {
           const { data: folioSales, error: folioError } = await supabaseClient
@@ -11189,28 +11219,43 @@ document.addEventListener('DOMContentLoaded', () => {
         const saleItems = itemsBySale[sale.id] || [];
         const returnedRemainder = {};
 
+        // Se calcula antes de pintar cuanto queda por devolver de cada producto,
+        // para saber si vale la pena mostrar el boton de "Seleccionar todo".
+        const itemsToRender = saleItems.map(it => {
+          const returnedKey = `${sale.id}|${it.product_id}`;
+          const alreadyReturned = returnedRemainder[returnedKey] ?? returnedBySaleProduct[returnedKey] ?? 0;
+          const availableToReturn = Math.max(0, parseInt(it.quantity || 0) - alreadyReturned);
+          returnedRemainder[returnedKey] = Math.max(0, alreadyReturned - parseInt(it.quantity || 0));
+          return { it, availableToReturn };
+        });
+        const selectableCount = itemsToRender.filter(row => row.availableToReturn > 0).length;
+        const selectAllButton = selectableCount > 1
+          ? `<button type="button" class="return-select-all" onclick="window.toggleAllReturnItems('${sale.id}', this)"
+               title="Marcar o desmarcar todos los productos de este ticket"
+               style="padding:3px 10px; background:#eef6ee; color:#1e4d0f; border:1.5px solid #1e4d0f; border-radius:6px; font-size:0.75rem; font-weight:700; cursor:pointer; white-space:nowrap;">Seleccionar todo</button>`
+          : '';
+
         html += `<div style="border:1px solid #e2e8f0; border-radius:8px; margin-bottom:10px; overflow:hidden;">
-          <div style="background:#f8fafc; padding:8px 12px; display:flex; justify-content:space-between; align-items:center; border-bottom:1px solid #e2e8f0;">
+          <div style="background:#f8fafc; padding:8px 12px; display:flex; justify-content:space-between; align-items:center; gap:10px; border-bottom:1px solid #e2e8f0;">
             <div>
               <span style="font-weight:700; font-size:0.85rem;">Folio: ${folio}</span>
               <span style="color:#64748b; font-size:0.8rem; margin-left:10px;">${dateStr}</span>
               <span style="color:#64748b; font-size:0.8rem; margin-left:10px;">👤 ${custName}</span>
               <span style="color:#64748b; font-size:0.8rem; margin-left:10px;">🏪 ${sale.store?.name || 'Sin tienda'}</span>
             </div>
-            <span style="font-weight:700; color:#1e4d0f;">$${parseFloat(sale.total).toFixed(2)}</span>
+            <div style="display:flex; align-items:center; gap:10px;">
+              ${selectAllButton}
+              <span style="font-weight:700; color:#1e4d0f;">$${parseFloat(sale.total).toFixed(2)}</span>
+            </div>
           </div>
           <div style="padding:8px 12px;">`;
 
-        if (saleItems.length === 0) {
+        if (itemsToRender.length === 0) {
           html += '<div style="color:#999; font-size:0.8rem;">Sin productos registrados</div>';
         } else {
-          saleItems.forEach(it => {
+          itemsToRender.forEach(({ it, availableToReturn }) => {
             const productName = it.product?.name || 'Producto sin nombre';
             const safeProductName = escapeHtml(productName);
-            const returnedKey = `${sale.id}|${it.product_id}`;
-            const alreadyReturned = returnedRemainder[returnedKey] ?? returnedBySaleProduct[returnedKey] ?? 0;
-            const availableToReturn = Math.max(0, parseInt(it.quantity || 0) - alreadyReturned);
-            returnedRemainder[returnedKey] = Math.max(0, alreadyReturned - parseInt(it.quantity || 0));
             const disabledAttr = availableToReturn <= 0 ? 'disabled' : '';
             const returnedText = availableToReturn <= 0 ? '<span style="color:#16a34a; font-size:0.75rem; font-weight:700;">Devuelto</span>' : '';
             html += `<label style="display:flex; align-items:center; gap:8px; padding:4px 0; font-size:0.85rem; cursor:pointer;">
@@ -11255,6 +11300,19 @@ document.addEventListener('DOMContentLoaded', () => {
       console.error('Error buscando ventas:', err);
       resultsEl.innerHTML = '<div style="text-align:center;padding:20px;color:#c62828;">Error al buscar ventas.</div>';
     }
+  };
+
+  // Marca o desmarca de un golpe todos los productos devolvibles de un ticket.
+  // Los que ya se devolvieron antes vienen deshabilitados y no se tocan.
+  window.toggleAllReturnItems = function (saleId, btn) {
+    const boxes = Array.from(
+      document.querySelectorAll(`.return-item-check[data-sale-id="${saleId}"]:not([disabled])`)
+    );
+    if (boxes.length === 0) return;
+
+    const marcarTodos = boxes.some(box => !box.checked);
+    boxes.forEach(box => { box.checked = marcarTodos; });
+    if (btn) btn.textContent = marcarTodos ? 'Quitar todo' : 'Seleccionar todo';
   };
 
   window.processReturn = async function () {
