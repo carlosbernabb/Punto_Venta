@@ -1,5 +1,19 @@
 # Publicar una actualizacion
 
+## Forma actual (GitHub Actions)
+
+1. Subir el numero de `version` en `package.json` y `package-lock.json`
+   (por ejemplo, de `9.0.7` a `9.0.8`).
+2. Subir el cambio a `main`.
+
+El workflow `Publicar aplicacion de escritorio` ve que esa version no tiene
+release, crea la etiqueta `vX.Y.Z`, arma el instalador y lo publica en GitHub
+Releases con `latest.yml`. Las tiendas lo descargan solas. Si la version ya
+estaba publicada, el workflow no hace nada. Empujar a mano una etiqueta `v*`
+sigue funcionando igual que antes.
+
+## Forma anterior (manual)
+
 Las tiendas solo pueden descargar actualizaciones. La clave privada de Supabase
 debe usarse exclusivamente en la computadora del administrador y nunca debe
 copiarse al codigo, al instalador ni a una computadora de tienda.

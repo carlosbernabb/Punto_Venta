@@ -1,15 +1,65 @@
 name: Publicar aplicacion de escritorio
 
+# Publica una version nueva para las tiendas de dos formas:
+# - Al subir a main un package.json con un numero de version que todavia no
+#   tiene release (este workflow crea la etiqueta vX.Y.Z solo).
+# - Al empujar a mano una etiqueta v* (como antes).
+# Si la version ya tiene release con latest.yml, no se vuelve a publicar.
+
 on:
   push:
+    branches:
+      - main
     tags:
       - 'v*'
+  workflow_dispatch:
 
 permissions:
   contents: write
 
+# Nunca publicar dos veces en paralelo; las corridas esperan su turno.
+concurrency:
+  group: publicar-release
+  cancel-in-progress: false
+
 jobs:
+  revisar:
+    runs-on: ubuntu-latest
+    outputs:
+      publicar: ${{ steps.revisar.outputs.publicar }}
+      version: ${{ steps.revisar.outputs.version }}
+    steps:
+      - name: Obtener codigo
+        uses: actions/checkout@v4
+
+      - name: Revisar si la version ya esta publicada
+        id: revisar
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          VERSION="$(node -p "require('./package.json').version")"
+          TAG="v${VERSION}"
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+
+          if [[ "${GITHUB_REF}" == refs/tags/* && "${GITHUB_REF_NAME}" != "${TAG}" ]]; then
+            echo "::error::La etiqueta ${GITHUB_REF_NAME} no coincide con package.json (${VERSION})."
+            exit 1
+          fi
+
+          ASSETS="$(gh api "repos/${GITHUB_REPOSITORY}/releases/tags/${TAG}" --jq '[.assets[].name] | join(",")' 2>/dev/null || true)"
+          if [[ ",${ASSETS}," == *",latest.yml,"* ]]; then
+            echo "La version ${VERSION} ya esta publicada; no hay nada que hacer."
+            echo "publicar=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "La version ${VERSION} no tiene release; se va a publicar."
+            echo "publicar=true" >> "$GITHUB_OUTPUT"
+          fi
+
   publish:
+    needs: revisar
+    if: needs.revisar.outputs.publicar == 'true'
     runs-on: windows-latest
     steps:
       - name: Obtener codigo
@@ -26,6 +76,20 @@ jobs:
 
       - name: Verificar codigo
         run: npm run check
+
+      - name: Crear etiqueta de la version
+        shell: bash
+        env:
+          TAG: v${{ needs.revisar.outputs.version }}
+        run: |
+          set -euo pipefail
+          if git ls-remote --exit-code --tags origin "refs/tags/${TAG}" > /dev/null; then
+            echo "La etiqueta ${TAG} ya existe."
+          else
+            git tag "${TAG}" "${GITHUB_SHA}"
+            git push origin "refs/tags/${TAG}"
+            echo "Etiqueta ${TAG} creada en ${GITHUB_SHA}."
+          fi
 
       - name: Crear y publicar instaladores
         run: npx electron-builder --publish always
