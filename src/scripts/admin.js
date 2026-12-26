@@ -6969,9 +6969,34 @@ function getPOSProductBrandName(product) {
   return (product?.brand?.name || '').trim();
 }
 
+// Insumos (etiquetas, cajas, empaques): se manejan en inventario, compras y
+// transferencias, pero nunca se venden. Se reconocen por la categoria INSUMOS.
+const INSUMOS_CATEGORY_NAME = 'INSUMOS';
+
+function normalizeCategoryName(name) {
+  return String(name || '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .trim()
+    .toUpperCase();
+}
+
+function isInsumoProduct(product) {
+  if (!product) return false;
+  const categoryName = product.category?.name;
+  if (categoryName != null) return normalizeCategoryName(categoryName) === INSUMOS_CATEGORY_NAME;
+  // Productos que vienen sin la categoria (por ejemplo, de una receta): buscarla en el catalogo.
+  const cached = (window.posProductsCache || []).find(p => p.id === product.id);
+  return cached ? normalizeCategoryName(cached.category?.name) === INSUMOS_CATEGORY_NAME : false;
+}
+
+function getSellableProducts(products) {
+  return (products || []).filter(p => !isInsumoProduct(p));
+}
+
 function populatePOSBrandFilter() {
   posBrandFilterList = Array.from(
-    new Set((window.posProductsCache || []).map(getPOSProductBrandName).filter(Boolean))
+    new Set(getSellableProducts(window.posProductsCache).map(getPOSProductBrandName).filter(Boolean))
   ).sort((a, b) => a.localeCompare(b, 'es', { sensitivity: 'base' }));
 
   if (posBrandFilterSelected && !posBrandFilterList.includes(posBrandFilterSelected)) {
@@ -7311,12 +7336,26 @@ async function searchProduct(query, isEnter = false) {
     const searchTerms = query.toLowerCase().trim().split(/\s+/);
     const q = query.toLowerCase().trim();
     const activeBrandFilter = posBrandFilterSelected || '';
+    // Los insumos nunca aparecen en la venta (ni por nombre ni por escaner).
+    const sellableProducts = getSellableProducts(window.posProductsCache);
     const candidateProducts = activeBrandFilter
-      ? window.posProductsCache.filter(p => getPOSProductBrandName(p) === activeBrandFilter)
-      : window.posProductsCache;
+      ? sellableProducts.filter(p => getPOSProductBrandName(p) === activeBrandFilter)
+      : sellableProducts;
 
     // Check for exact barcode match first
     const exactMatch = candidateProducts.find(p => p.barcode && p.barcode.toLowerCase() === q);
+
+    if (isEnter && !exactMatch) {
+      const insumoMatch = window.posProductsCache.find(p =>
+        isInsumoProduct(p) && p.barcode && p.barcode.toLowerCase() === q
+      );
+      if (insumoMatch) {
+        showToast(`${insumoMatch.name} es un insumo y no se vende`, 'error');
+        document.getElementById('posSearchProduct').value = '';
+        resultsContainer.style.display = 'none';
+        return;
+      }
+    }
 
     // Direct match logic for scanners (Enter key)
     if (isEnter && exactMatch) {
@@ -7416,6 +7455,13 @@ function addToCart(product) {
 
 async function addToCartNow(product) {
   try {
+    if (!window.posProductsCache && product && product.category?.name == null) {
+      window.posProductsCache = await getCachedFullProducts();
+    }
+    if (isInsumoProduct(product)) {
+      showToast(`${product.name || 'Este producto'} es un insumo y no se vende`, 'error');
+      return;
+    }
     // El cache puede quedar atras si otra caja, compra o transferencia mueve stock.
     const inv = await getInventoryRow(posCurrentStoreId, product.id, true);
     const currentStock = inv ? parseFloat(inv.quantity || 0) : 0;
@@ -9998,7 +10044,7 @@ document.addEventListener('DOMContentLoaded', () => {
       const term = e.target.value.toLowerCase().trim();
       if (!term) { rSearchRes.style.display = 'none'; return; }
       const matches = (window.globalProductsList || []).filter(p =>
-        p.is_active && (p.name.toLowerCase().includes(term) || (p.barcode && p.barcode.toLowerCase().includes(term)))
+        p.is_active && !isInsumoProduct(p) && (p.name.toLowerCase().includes(term) || (p.barcode && p.barcode.toLowerCase().includes(term)))
       ).slice(0, 15);
       if (!matches.length) {
         rSearchRes.innerHTML = '<div style="padding:10px 14px; color:#94a3b8; font-size:0.85rem;">Sin resultados</div>';
