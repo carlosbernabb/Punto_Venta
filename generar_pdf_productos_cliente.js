@@ -38,13 +38,14 @@ async function loadProducts() {
   for (let from = 0; ; from += 1000) {
     const { data, error } = await supabase
       .from('products')
-      .select('name, barcode, retail_price, wholesale_price, is_active')
+      .select('name, barcode, retail_price, wholesale_price, is_active, category:categories(name)')
       .eq('is_active', true)
       .order('name')
       .range(from, from + 999);
 
     if (error) throw error;
-    products.push(...(data || []));
+    // Los insumos (etiquetas, cajas) no se venden: no van en la lista para clientes.
+    products.push(...(data || []).filter((p) => String(p.category?.name || '').trim().toUpperCase() !== 'INSUMOS'));
     if (!data || data.length < 1000) break;
   }
   return products;
